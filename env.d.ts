@@ -82,6 +82,8 @@ interface CloudflareEnv {
 	ACCESS_ALLOW_PASSWORD_LOGIN?: string;
 	/** "identity@idp=account@mailflare, ..." when the Access (Google) email differs from the Mailflare address. */
 	ACCESS_EMAIL_MAP?: string;
+	/** Access identity-provider id(s) a login must come from (ZenDoo #847: the UID OIDC IdP). Unset = any IdP the Access app allows. */
+	ACCESS_REQUIRED_IDP?: string;
 	/** Comma/space separated domains the first-run registration may use; empty allows any zone the token sees. */
 	MAILFLARE_SETUP_DOMAINS?: string;
 	GITHUB_UPDATE_TOKEN?: string;

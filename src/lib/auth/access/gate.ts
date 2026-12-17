@@ -8,6 +8,7 @@ import { hasAdminAccount } from "@/lib/auth/setup";
 import { isMissingUsersTableError } from "@/lib/auth/setup-utils";
 import { newId } from "@/lib/ids";
 import { getAccountSeatError } from "@/lib/licenses/seats";
+import { parseIdpList, verifyAccessIdp, type AccessIdpFailure } from "./idp";
 import { verifyAccessJwt, type AccessJwtFailure } from "./jwt";
 
 /**
@@ -24,7 +25,10 @@ import { verifyAccessJwt, type AccessJwtFailure } from "./jwt";
  *   when ACCESS_AUTO_PROVISION=true);
  * - /setup, /register, /api/setup/* and first-run /api/auth/register additionally need the
  *   email in ACCESS_SETUP_EMAILS;
- * - password sign-in and password reset answer 403 unless ACCESS_ALLOW_PASSWORD_LOGIN=true.
+ * - password sign-in and password reset answer 403 unless ACCESS_ALLOW_PASSWORD_LOGIN=true;
+ * - with ACCESS_REQUIRED_IDP set, the login must come from one of those Access identity providers
+ *   (checked through the Access get-identity endpoint, see ./idp.ts): another IdP gets 403, an
+ *   unreadable identity 401 (fail closed).
  *
  * Cf-Access-Authenticated-User-Email is never read. Email Routing uses the email() handler and
  * never reaches this gate. Passkey step-up for admin actions is unchanged.
@@ -38,6 +42,8 @@ export type AccessEnv = {
 	ACCESS_AUTO_PROVISION?: string;
 	ACCESS_ALLOW_PASSWORD_LOGIN?: string;
 	ACCESS_EMAIL_MAP?: string;
+	/** Comma/space separated Access identity-provider ids; when set, only logins through them are accepted. */
+	ACCESS_REQUIRED_IDP?: string;
 	/** "off" disables the Access gate entirely; any other value (or absent) leaves it fail-closed when unconfigured. */
 	MAILFLARE_ACCESS_MODE?: string;
 };
@@ -51,10 +57,13 @@ export type AccessConfig = {
 	allowPasswordLogin: boolean;
 	/** Access identity email (lower case) -> Mailflare account email, from ACCESS_EMAIL_MAP. */
 	emailMap: Map<string, string>;
+	/** Access identity-provider ids (lower case) a login must come from; empty = any IdP the Access app allows. */
+	requiredIdps: Set<string>;
 };
 
 export type AccessGateOptions = {
-	fetcher?: (url: string) => Promise<Response>;
+	/** Fetches the Access certs and (ACCESS_REQUIRED_IDP) the get-identity endpoint. Defaults to global fetch. */
+	fetcher?: (url: string, init?: RequestInit) => Promise<Response>;
 	now?: () => number;
 };
 
@@ -107,6 +116,7 @@ export function readAccessConfig(env: AccessEnv): AccessConfig | "misconfigured"
 		autoProvision: isTrue(env.ACCESS_AUTO_PROVISION),
 		allowPasswordLogin: isTrue(env.ACCESS_ALLOW_PASSWORD_LOGIN),
 		emailMap: parseEmailMap(env.ACCESS_EMAIL_MAP),
+		requiredIdps: parseIdpList(env.ACCESS_REQUIRED_IDP),
 	};
 }
 
@@ -157,6 +167,34 @@ function unauthorized(request: Request, reason: AccessJwtFailure): Response {
 		"Sign-in required",
 		UNAUTHORIZED_DETAIL[reason] ?? "Your Cloudflare Access sign-in could not be verified. Sign in again through Cloudflare Access.",
 	);
+}
+
+const IDP_FAILURE: Record<AccessIdpFailure, { status: 401 | 403; title: string; detail: string }> = {
+	idp_mismatch: {
+		status: 403,
+		title: "Use the organisation sign-in",
+		detail: "This mail server only accepts the organisation identity provider. Sign out of Cloudflare Access (/cdn-cgi/access/logout) and sign in again with the organisation login.",
+	},
+	idp_service_token: {
+		status: 403,
+		title: "Use the organisation sign-in",
+		detail: "Service credentials cannot open webmail. Sign in with the organisation login.",
+	},
+	idp_identity: {
+		status: 401,
+		title: "Sign-in required",
+		detail: "Your Cloudflare Access identity could not be confirmed. Sign in again through Cloudflare Access.",
+	},
+	idp_unavailable: {
+		status: 401,
+		title: "Sign-in required",
+		detail: "Your Cloudflare Access identity provider could not be confirmed. Try again in a moment.",
+	},
+};
+
+function idpRefused(request: Request, reason: AccessIdpFailure): Response {
+	const failure = IDP_FAILURE[reason];
+	return accessErrorResponse(request, failure.status, "access_" + reason, failure.title, failure.detail);
 }
 
 function askAnAdmin(request: Request): Response {
@@ -354,6 +392,15 @@ export async function applyAccessGate(request: Request, env: CloudflareEnv, opti
 		now: options.now,
 	});
 	if (!verified.ok) return { kind: "response", response: unauthorized(request, verified.reason) };
+	if (config.requiredIdps.size > 0) {
+		const idp = await verifyAccessIdp(request.headers.get("Cf-Access-Jwt-Assertion")!, verified.claims, {
+			teamDomain: config.teamDomain,
+			allowedIdps: config.requiredIdps,
+			fetcher: options.fetcher,
+			now: options.now,
+		});
+		if (!idp.ok) return { kind: "response", response: idpRefused(request, idp.reason) };
+	}
 	const identity = verified.claims.email;
 	const isSetupEmail = config.setupEmails.has(identity.toLowerCase());
 	// The Mailflare account this identity signs in to (same address unless ACCESS_EMAIL_MAP says otherwise).

@@ -2,7 +2,7 @@
 
 This fork (`zenprocess/mailflare`, branch `zp/access-sso`, pinned at upstream `f4a17bd`) signs people in with **Cloudflare Access (Zero Trust) using Google as the identity provider**. Operator decision 2026-11-14: "B": our own fork, and the Access JWT is trusted from the start.
 
-Code: `src/lib/auth/access/jwt.ts` (verifier), `src/lib/auth/access/gate.ts` (gate), wired in `worker.ts` before any route runs. Tests: `tests/access-sso.test.mjs`.
+Code: `src/lib/auth/access/jwt.ts` (verifier), `src/lib/auth/access/idp.ts` (required identity provider), `src/lib/auth/access/gate.ts` (gate), wired in `worker.ts` before any route runs. Tests: `tests/access-sso.test.mjs`, `tests/access-uid-idp.test.mjs`.
 
 ## How it works
 
@@ -21,6 +21,8 @@ In Access mode, every web request gets the following treatment. That includes pa
    The JWKS is cached for 5 minutes. A token with an unknown `kid` forces a refetch, at most once every 30 s; that is how key rotation is handled. If the token is missing or invalid, the request gets **401**.
 
    `Cf-Access-Authenticated-User-Email` is **never** read.
+
+   **Required identity provider (`ACCESS_REQUIRED_IDP`, ZenDoo #847).** The application token says *who* signed in but carries no IdP claim. When `ACCESS_REQUIRED_IDP` lists one or more Access IdP ids (for ARQ staff mail: the "ARQ identity" UID OIDC provider, id starting `6447f8a6`), the gate sends the verified token as the `CF_Authorization` cookie to `https://<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/get-identity` and requires `idp.id` to be in the list, `service_token_status` not to be true and `email` to equal the token's email. Another IdP gets **403** (`access_idp_mismatch`, with a hint to sign out at `/cdn-cgi/access/logout`), a service token **403**, and an unreadable identity **401** (`access_idp_unavailable` / `access_idp_identity`, fail closed). The answer is cached per Access login (`identity_nonce`) until the token expires, so it costs one call per login per isolate. This is defence in depth: the Access application must also allow only that IdP (see below).
 3. **The token's email is matched to a Mailflare user, case-insensitively.** `ACCESS_EMAIL_MAP` can map it to a different account first (see below).
    - If a user matches, their normal `ep_session` session is reused, or created and set as a cookie. There is no password prompt.
    - If a Bearer *session* token belongs to a different user, the request gets 403. A Bearer API key is left for the route to authenticate.
@@ -49,7 +51,8 @@ Set these through the registry (see Deploy). `wrangler.jsonc` has `keep_vars: tr
 | `ACCESS_EMAIL_MAP` | `google-id@konsilo.app=val@<mail domain>` | Optional. Use it when the Google identity differs from the Mailflare address, for example when Workspace is on konsilo.app and the pilot mailboxes are on another zone. Only the operator controls it. |
 | `ACCESS_BYPASS_PATHS` | e.g. `/book /api/public/booking` | Optional. Path prefixes that skip Access, matched by segment (`/book` matches `/book/x` but not `/bookx`); a trailing `*` makes it a plain prefix. **Every path listed here needs a matching Bypass policy in Access**, and the reverse is also true. |
 | `ACCESS_AUTO_PROVISION` | unset (= false) | Set to `true` to create accounts for unknown identities. |
-| `ACCESS_ALLOW_PASSWORD_LOGIN` | unset (= false) | Set to `true` to keep password sign-in as a fallback. |
+| `ACCESS_ALLOW_PASSWORD_LOGIN` | unset (= false) | Set to `true` to keep password sign-in as a fallback. The fallback is still behind Access (and `ACCESS_REQUIRED_IDP`): it only lets a signed-in identity use the Mailflare password form. |
+| `ACCESS_REQUIRED_IDP` | full id of the required Access IdP, e.g. the UID OIDC "ARQ identity" (`6447f8a6-…`) | Optional. Comma- or space-separated Access identity-provider ids. When set, logins through any other IdP are refused (see step 2). Read the full id from Zero Trust → Settings → Authentication → Login methods, or `GET /accounts/{account_id}/access/identity_providers`. |
 | `MAILFLARE_SETUP_DOMAINS` | the pilot zone, e.g. `konsilo.shop` | Optional. First-run registration accepts only these domains. |
 | `TURNSTILE_SECRET_KEY` / `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | Turnstile widget keys | Required. In this fork, Turnstile **fails closed** in production when the secret is missing, so first-run registration will not work without it. The site key is set at build time. |
 
@@ -66,7 +69,7 @@ Set this up before the first deploy. It is an operator task: no agent token can 
 3. **Allow policy.**
    - Action *Allow*.
    - Include: *Emails* is the explicit list of people who get Mailflare accounts. *Emails ending in* `@konsilo.app` also works, but then the Mailflare 403 page becomes the second gate.
-   - Optionally require the Google login method.
+   - Optionally require the Google login method. If `ACCESS_REQUIRED_IDP` is set, add a *Require → Login methods* rule for that IdP and allow only that IdP on the application, so the Access edge and the Worker agree.
 4. **Bypass policies (optional, only for public features you want).** Create a second self-hosted application on `mail.konsilo.app/book`, and on `mail.konsilo.app/api/public/booking` if you need it, with an action *Bypass* policy and Include *Everyone*. Add the same paths to `ACCESS_BYPASS_PATHS`.
    - Public surfaces in this codebase that are candidates for a bypass: `/book` and `/api/public/booking` (booking pages), `/c/` (public booking/calendar profile pages), `/d/` (shared Drive links, token-protected), and `/api/i/` (the read-receipt pixel; it fails silently when blocked). Bypass only the ones you use.
    - Calendar invite replies arrive as mail (the `email()` handler) and need no bypass.
