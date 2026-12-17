@@ -129,6 +129,7 @@ node scripts/bundle-worker.mjs     # dist/mailflare-worker.mjs (one ESM file) + 
 - `MAILFLARE_ACCESS_MODE` — set it to `off` only to run without Cloudflare Access. The default is **fail-closed**: with `ACCESS_TEAM_DOMAIN`/`ACCESS_AUD` unset and no `MAILFLARE_ACCESS_MODE=off`, every request answers 503 "Access not configured".
 - `REMOTE_IMAGES_HMAC_SECRET` — **must stay unset**. The signed-URL path of `/api/remote-images` was removed; the parent fetches proxied images with the session cookie and posts Blobs to the sandboxed reader, so no signing secret exists.
 - `ACCESS_AUTO_PROVISION` and `ACCESS_ALLOW_PASSWORD_LOGIN` **must stay unset** for the pilot.
+- `ACCESS_REQUIRED_IDP` — the Access identity-provider id(s) a login must come from (ARQ staff mail: the UID OIDC "ARQ identity" IdP). Unset accepts any IdP the Access app allows. See `docs/zp-access.md`.
 
 **`keep_vars: true` and Access-only limits** (names only):
 

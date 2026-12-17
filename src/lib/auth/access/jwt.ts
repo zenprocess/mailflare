@@ -36,6 +36,8 @@ export type AccessClaims = {
 	exp: number;
 	iat?: number;
 	nbf?: number;
+	/** Access login cache key (identity-based tokens only); used to look up the full identity once per login. */
+	identityNonce?: string;
 };
 
 export type AccessJwtFailure =
@@ -181,6 +183,7 @@ export async function verifyAccessJwt(assertion: string | null | undefined, opti
 			exp: payload.exp,
 			...(typeof payload.iat === "number" ? { iat: payload.iat } : {}),
 			...(typeof payload.nbf === "number" ? { nbf: payload.nbf } : {}),
+			...(typeof payload.identity_nonce === "string" && payload.identity_nonce ? { identityNonce: payload.identity_nonce } : {}),
 		},
 	};
 }
